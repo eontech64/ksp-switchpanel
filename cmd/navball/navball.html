@@ -13,279 +13,481 @@ body {
   align-items: center;
   justify-content: center;
   min-height: 100vh;
-  font-family: 'Courier New', monospace;
+  font-family: Arial, sans-serif;
   color: #eee;
   user-select: none;
+  -webkit-user-select: none;
 }
-#canvas-wrap {
+#wrap {
   position: relative;
-  width: 300px;
-  height: 300px;
+  width: 340px;
+  height: 340px;
 }
-canvas { display: block; }
-#overlay {
+#c {
+  display: block;
+  border-radius: 50%;
+  overflow: hidden;
+}
+/* Bezel: dark vignette ring */
+#bezel {
   position: absolute;
-  top: 0; left: 0;
-  width: 100%; height: 100%;
+  inset: 0;
+  border-radius: 50%;
+  box-shadow:
+    inset 0 0 36px 12px rgba(0,0,0,0.85),
+    0 0 24px rgba(0,0,0,0.9);
   pointer-events: none;
 }
-/* Roll arc indicator */
-#roll-arc {
+/* SVG overlay: roll arc + heading pointer */
+#overlay {
   position: absolute;
-  top: 0; left: 0;
-  width: 100%; height: 100%;
+  inset: 0;
+  pointer-events: none;
+}
+/* Fixed center crosshair */
+#crosshair {
+  position: absolute;
+  top: 50%; left: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
 }
 #readout {
-  margin-top: 12px;
+  margin-top: 10px;
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: 8px;
-  width: 300px;
+  gap: 6px;
+  width: 340px;
+}
+.box {
+  background: #0e0e0e;
+  border: 1px solid #2a2a2a;
+  border-radius: 4px;
+  padding: 5px 2px;
   text-align: center;
 }
-.val-box {
-  background: #1a1a1a;
-  border: 1px solid #333;
-  border-radius: 6px;
-  padding: 6px 4px;
-}
-.val-label { font-size: 10px; color: #888; letter-spacing: 1px; }
-.val-num { font-size: 18px; font-weight: bold; color: #cfd; }
-#status {
-  margin-top: 10px;
-  font-size: 12px;
-  color: #666;
-}
+.lbl { font-size: 10px; color: #666; letter-spacing: 1px; text-transform: uppercase; }
+.num { font-size: 20px; font-weight: bold; color: #b8e0b8; font-family: 'Courier New', monospace; }
+#status { margin-top: 8px; font-size: 11px; color: #444; }
 </style>
 </head>
 <body>
 
-<div id="canvas-wrap">
-  <canvas id="c" width="300" height="300"></canvas>
-  <!-- Roll arc drawn over Three.js canvas -->
-  <svg id="roll-arc" viewBox="0 0 300 300">
-    <!-- static tick marks at 0°, ±30°, ±60°, ±90°, ±120°, ±150°, 180° -->
-    <g id="arc-ticks" fill="none" stroke="#aaa" stroke-width="1.5"></g>
-    <!-- pointer triangle (rotates) — default up = 0° roll -->
-    <polygon id="roll-pointer" points="150,12 144,24 156,24" fill="#fff" transform="rotate(0,150,150)"/>
+<div id="wrap">
+  <canvas id="c" width="340" height="340"></canvas>
+  <div id="bezel"></div>
+
+  <svg id="overlay" viewBox="0 0 340 340">
+    <!-- Roll arc tick marks (static, drawn by JS) -->
+    <g id="arc-ticks" stroke="#bbb" stroke-width="1.5" fill="none" stroke-linecap="round"></g>
+    <!-- Roll pointer triangle (rotates with roll) -->
+    <polygon id="roll-ptr" points="170,16 163,29 177,29"
+             fill="#fff" stroke="#888" stroke-width="0.5"
+             transform="rotate(0,170,170)"/>
+    <!-- Heading triangle pointer (fixed at top) -->
+    <polygon points="170,5 163,17 177,17" fill="#fff" opacity="0.9"/>
+  </svg>
+
+  <!-- KSP-style center mark -->
+  <svg id="crosshair" width="40" height="40" viewBox="-20 -20 40 40">
+    <circle r="9" fill="none" stroke="#fff" stroke-width="2.5"/>
+    <line x1="-18" y1="0" x2="-11" y2="0" stroke="#fff" stroke-width="2.5"/>
+    <line x1="11"  y1="0" x2="18"  y2="0" stroke="#fff" stroke-width="2.5"/>
+    <line x1="0" y1="-18" x2="0" y2="-11" stroke="#fff" stroke-width="2.5"/>
+    <line x1="0" y1="11"  x2="0" y2="18"  stroke="#fff" stroke-width="2.5"/>
   </svg>
 </div>
 
 <div id="readout">
-  <div class="val-box"><div class="val-label">HDG</div><div class="val-num" id="v-hdg">---</div></div>
-  <div class="val-box"><div class="val-label">PIT</div><div class="val-num" id="v-pit">---</div></div>
-  <div class="val-box"><div class="val-label">ROL</div><div class="val-num" id="v-rol">---</div></div>
-  <div class="val-box"><div class="val-label">m/s</div><div class="val-num" id="v-spd">---</div></div>
+  <div class="box"><div class="lbl">HDG</div><div class="num" id="v-hdg">---</div></div>
+  <div class="box"><div class="lbl">PIT</div><div class="num" id="v-pit">---</div></div>
+  <div class="box"><div class="lbl">ROL</div><div class="num" id="v-rol">---</div></div>
+  <div class="box"><div class="lbl">m/s</div><div class="num" id="v-spd">---</div></div>
 </div>
-
 <div id="status">Connecting...</div>
 
-<!-- Three.js from CDN -->
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
-// ── Three.js scene ────────────────────────────────────────────────────────────
+'use strict';
+// ── Navball sphere texture ────────────────────────────────────────────────────
+// Equirectangular projection: U=longitude (0=rear/South, 0.5=front/North),
+// V=latitude (0=top/zenith, 0.5=horizon, 1=bottom/nadir).
+function buildTexture() {
+  const W = 2048, H = 1024;
+  const cv = document.createElement('canvas');
+  cv.width = W; cv.height = H;
+  const ctx = cv.getContext('2d');
+
+  // ── Sky (upper hemisphere, y = 0..H/2) ──────────────────────────────────
+  const sky = ctx.createLinearGradient(0, 0, 0, H / 2);
+  sky.addColorStop(0,   '#0b1f52');   // deep zenith blue
+  sky.addColorStop(0.65,'#1a3fa0');
+  sky.addColorStop(1,   '#2c5cc5');   // lighter near horizon
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, W, H / 2 + 2);
+
+  // ── Ground (lower hemisphere) ────────────────────────────────────────────
+  const gnd = ctx.createLinearGradient(0, H / 2, 0, H);
+  gnd.addColorStop(0,   '#7d5c12');   // tan near horizon
+  gnd.addColorStop(0.45,'#4e3608');   // mid brown
+  gnd.addColorStop(1,   '#1c1004');   // almost black at nadir
+  ctx.fillStyle = gnd;
+  ctx.fillRect(0, H / 2 - 2, W, H / 2 + 2);
+
+  // ── Horizon line ─────────────────────────────────────────────────────────
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(0, H/2); ctx.lineTo(W, H/2); ctx.stroke();
+
+  // Helper: y coord for a pitch angle (degrees, +up)
+  const pitchY = a => H / 2 - (a / 180) * H;
+
+  // ── Pitch ladder ─────────────────────────────────────────────────────────
+  // Major every 10°, minor every 5°
+  const cx = W / 2;
+  for (let angle = 5; angle <= 80; angle += 5) {
+    const isMajor = angle % 10 === 0;
+    // line half-length as fraction of sphere width
+    const halfFrac = isMajor
+      ? (angle % 30 === 0 ? 0.22 : 0.14)
+      : 0.07;
+    const halfPx = halfFrac * W;
+    const lw = isMajor ? 2 : 1;
+
+    for (const sign of [1, -1]) {
+      const y = pitchY(sign * angle);
+      const alpha = sign > 0 ? 0.95 : 0.75;
+      ctx.strokeStyle = `rgba(255,255,255,${alpha})`;
+      ctx.lineWidth = lw;
+      ctx.lineCap = 'round';
+
+      // Left segment
+      ctx.beginPath(); ctx.moveTo(cx - halfPx, y); ctx.lineTo(cx - halfPx * 0.12, y); ctx.stroke();
+      // Right segment
+      ctx.beginPath(); ctx.moveTo(cx + halfPx * 0.12, y); ctx.lineTo(cx + halfPx, y); ctx.stroke();
+
+      // Serifs on major lines
+      if (isMajor) {
+        const sf = sign > 0 ? 7 : -7;
+        ctx.beginPath(); ctx.moveTo(cx - halfPx, y); ctx.lineTo(cx - halfPx, y + sf); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(cx + halfPx, y); ctx.lineTo(cx + halfPx, y + sf); ctx.stroke();
+      }
+
+      // Angle labels on major lines
+      if (isMajor) {
+        ctx.fillStyle = `rgba(255,255,255,${alpha})`;
+        ctx.font = `bold ${angle % 30 === 0 ? 22 : 17}px Arial`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`${angle}`, cx - halfPx - 28, y);
+        ctx.fillText(`${angle}`, cx + halfPx + 28, y);
+      }
+    }
+  }
+
+  // ── Heading band (around equator) ────────────────────────────────────────
+  // U = ((0.5 + heading/360) % 1) → x = U * W
+  // So heading=0°(N) is at x = W*0.5, heading=90°(E) at x = W*0.75, etc.
+  // Draw the labels twice (+/- W) to handle texture wrap-around on sphere.
+  const headingLabels = {
+    0:'N', 30:'30', 60:'60', 90:'E', 120:'120', 150:'150',
+    180:'S', 210:'210', 240:'240', 270:'W', 300:'300', 330:'330',
+  };
+  const headingX = deg => ((0.5 + deg / 360) % 1) * W;
+
+  for (let deg = 0; deg < 360; deg += 5) {
+    const isMajor30 = deg % 30 === 0;
+    const isMajor10 = deg % 10 === 0;
+    const tickH = isMajor30 ? 18 : (isMajor10 ? 12 : 6);
+    const lw    = isMajor30 ? 2  : 1;
+    ctx.strokeStyle = `rgba(255,255,255,${isMajor30 ? 0.85 : 0.5})`;
+    ctx.lineWidth = lw;
+
+    for (const shift of [0, W]) {  // draw twice for seam wrap
+      const x = headingX(deg) + shift;
+      ctx.beginPath(); ctx.moveTo(x, H/2 - tickH); ctx.lineTo(x, H/2 - 3); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x, H/2 + 3);    ctx.lineTo(x, H/2 + tickH); ctx.stroke();
+    }
+
+    if (isMajor30) {
+      const isCard = [0,90,180,270].includes(deg);
+      ctx.fillStyle = isCard ? '#ffffff' : 'rgba(255,255,255,0.75)';
+      ctx.font = `bold ${isCard ? 18 : 14}px Arial`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      const label = headingLabels[deg];
+      for (const shift of [0, W]) {
+        ctx.fillText(label, headingX(deg) + shift, H/2 - 22);
+      }
+    }
+  }
+
+  // Faint longitude grid
+  ctx.lineWidth = 0.8;
+  for (let deg = 0; deg < 360; deg += 30) {
+    const x = headingX(deg);
+    ctx.strokeStyle = 'rgba(255,255,255,0.07)';
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+  }
+
+  return cv;
+}
+
+// ── Three.js ──────────────────────────────────────────────────────────────────
+const SZ = 340;
 const canvas = document.getElementById('c');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
-renderer.setPixelRatio(window.devicePixelRatio);
-renderer.setSize(300, 300);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(SZ, SZ);
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
-camera.position.set(0, 0, 3);
+const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 100);
+camera.position.set(0, 0, 3.3);
 
-// Navball sphere — coloured by local normal y-component (blue=sky, brown=ground)
-const VERT = `
-varying vec3 vNorm;
-void main() {
-  vNorm = normalize(normalMatrix * normal);
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-}`;
-
-// We want coloring based on the OBJECT-SPACE normal so it rotates with the sphere.
-// Pass both object-space and eye-space normals.
-const VERT2 = `
-varying vec3 vLocalNorm;
-void main() {
-  vLocalNorm = normalize(normal); // object space
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-}`;
-
-const FRAG = `
-varying vec3 vLocalNorm;
-void main() {
-  // y > 0 = upper hemisphere (sky) = blue; y < 0 = lower (ground) = brown
-  float t = clamp(vLocalNorm.y, -1.0, 1.0);
-  vec3 sky   = vec3(0.10, 0.30, 0.80);
-  vec3 ground= vec3(0.55, 0.30, 0.10);
-  vec3 col = mix(ground, sky, t * 0.5 + 0.5);
-  // horizon band
-  float band = smoothstep(0.0, 0.08, abs(t));
-  col = mix(vec3(0.9, 0.9, 0.9), col, band);
-  gl_FragColor = vec4(col, 1.0);
-}`;
-
-const ballMat = new THREE.ShaderMaterial({
-  vertexShader: VERT2,
-  fragmentShader: FRAG,
-});
-const ball = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 64), ballMat);
+const tex = new THREE.CanvasTexture(buildTexture());
+tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+const ball = new THREE.Mesh(
+  new THREE.SphereGeometry(1, 64, 64),
+  new THREE.MeshLambertMaterial({ map: tex })
+);
 ball.rotation.order = 'YXZ';
 scene.add(ball);
 
-// Thin black edge ring
-const edgeGeo = new THREE.TorusGeometry(1.01, 0.012, 8, 128);
-const edgeMat = new THREE.MeshBasicMaterial({ color: 0x000000 });
-scene.add(new THREE.Mesh(edgeGeo, edgeMat));
+// Soft frontal light so texture reads well
+scene.add(new THREE.AmbientLight(0xffffff, 0.85));
+const fl = new THREE.DirectionalLight(0xffffff, 0.25);
+fl.position.set(0, 0, 1);
+scene.add(fl);
 
-// Direction markers — placed in WORLD space (fixed camera-facing sprites)
-// Types: '+' = prograde style (circle+cross), '-' = retrograde style (circle+X)
-const markers = {};
+// ── Direction marker sprites ──────────────────────────────────────────────────
+function spriteCanvas(color, style) {
+  // style: 'prograde' | 'retrograde' | 'normal' | 'antinormal' | 'radial' | 'antiradial'
+  const S = 160;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = S;
+  const ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, S, S);
 
-function makeMarker(color, type) {
-  const size = 128;
-  const c2d = document.createElement('canvas');
-  c2d.width = c2d.height = size;
-  const ctx = c2d.getContext('2d');
-  const cx = size/2, r = size * 0.35, lw = size * 0.07;
-  ctx.clearRect(0, 0, size, size);
+  const cx = S / 2;
+  const r  = S * 0.25;    // circle radius
+  const lw = S * 0.06;    // line width
+  const ext = r + S * 0.20; // extension end
+
   ctx.strokeStyle = color;
   ctx.lineWidth = lw;
+  ctx.lineCap = 'round';
+
+  // Circle
   ctx.beginPath();
-  ctx.arc(cx, cx, r, 0, Math.PI*2);
+  ctx.arc(cx, cx, r, 0, Math.PI * 2);
   ctx.stroke();
-  if (type === '+') {
-    // cross
+
+  if (style === 'prograde') {
+    // 4 outward spokes (KSP: N/S/E/W)
+    for (const [dx, dy] of [[0,-1],[0,1],[-1,0],[1,0]]) {
+      ctx.beginPath();
+      ctx.moveTo(cx + dx * (r + lw * 0.5), cx + dy * (r + lw * 0.5));
+      ctx.lineTo(cx + dx * ext, cx + dy * ext);
+      ctx.stroke();
+    }
+  } else if (style === 'retrograde') {
+    // X inside
+    const d = r * 0.62;
     ctx.beginPath();
-    ctx.moveTo(cx, cx - r*1.4); ctx.lineTo(cx, cx + r*1.4);
-    ctx.moveTo(cx - r*1.4, cx); ctx.lineTo(cx + r*1.4, cx);
+    ctx.moveTo(cx-d, cx-d); ctx.lineTo(cx+d, cx+d);
+    ctx.moveTo(cx+d, cx-d); ctx.lineTo(cx-d, cx+d);
     ctx.stroke();
-  } else {
-    // X
-    const d = r * 0.9;
+  } else if (style === 'normal') {
+    // + inside
+    const d = r * 0.62;
+    ctx.beginPath();
+    ctx.moveTo(cx, cx-d); ctx.lineTo(cx, cx+d);
+    ctx.moveTo(cx-d, cx); ctx.lineTo(cx+d, cx);
+    ctx.stroke();
+  } else if (style === 'antinormal') {
+    // X inside
+    const d = r * 0.62;
+    ctx.beginPath();
+    ctx.moveTo(cx-d, cx-d); ctx.lineTo(cx+d, cx+d);
+    ctx.moveTo(cx+d, cx-d); ctx.lineTo(cx-d, cx+d);
+    ctx.stroke();
+  } else if (style === 'radial') {
+    // + inside
+    const d = r * 0.62;
+    ctx.beginPath();
+    ctx.moveTo(cx, cx-d); ctx.lineTo(cx, cx+d);
+    ctx.moveTo(cx-d, cx); ctx.lineTo(cx+d, cx);
+    ctx.stroke();
+  } else if (style === 'antiradial') {
+    // X inside
+    const d = r * 0.62;
     ctx.beginPath();
     ctx.moveTo(cx-d, cx-d); ctx.lineTo(cx+d, cx+d);
     ctx.moveTo(cx+d, cx-d); ctx.lineTo(cx-d, cx+d);
     ctx.stroke();
   }
-  const tex = new THREE.CanvasTexture(c2d);
-  const mat = new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true });
-  const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(0.28, 0.28, 1);
-  scene.add(sprite);
-  return sprite;
+
+  const t = new THREE.CanvasTexture(cv);
+  const m = new THREE.SpriteMaterial({ map: t, depthTest: false, transparent: true });
+  const sp = new THREE.Sprite(m);
+  sp.scale.set(0.30, 0.30, 1);
+  scene.add(sp);
+  return sp;
 }
 
-markers.prograde   = makeMarker('#ffff00', '+');
-markers.retrograde = makeMarker('#ffff00', '-');
-markers.normal     = makeMarker('#ff80ff', '+');
-markers.antinormal = makeMarker('#ff80ff', '-');
-markers.radial     = makeMarker('#00ffff', '+');
-markers.antiradial = makeMarker('#00ffff', '-');
+// KSP-accurate colors
+const markers = {
+  prograde:   spriteCanvas('#ffff00', 'prograde'),
+  retrograde: spriteCanvas('#ffff00', 'retrograde'),
+  normal:     spriteCanvas('#e040fb', 'normal'),
+  antinormal: spriteCanvas('#e040fb', 'antinormal'),
+  radial:     spriteCanvas('#00e5ff', 'radial'),
+  antiradial: spriteCanvas('#00e5ff', 'antiradial'),
+};
 
-// Camera always at z=3, looking at origin — sprites project onto front face.
-// A vector v=[x,y,z] in surface frame (x=east,y=up,z=north) → Three.js world (same axes).
-// Visible if dot(v, camera_dir) > 0 where camera_dir = (0,0,-1).
-// So visible when v.z < 0... wait, camera is at +z looking toward origin,
-// so it sees the -z face of the sphere. A world-space direction d is facing camera
-// when d.z > 0 (points toward camera which is at +z).
-
-function updateMarker(sprite, vec3arr) {
-  const [x, y, z] = vec3arr;
-  // Clamp to sphere surface for display
+// Position + visibility: marker visible when direction vector points toward camera (z>0)
+function placeMarker(sprite, vec3) {
+  const [x, y, z] = vec3;
   const len = Math.sqrt(x*x + y*y + z*z) || 1;
   const nx = x/len, ny = y/len, nz = z/len;
-  // Visible when pointing toward camera (camera at +z)
-  sprite.visible = nz > 0.05;
-  // Project onto sphere just in front of surface
-  sprite.position.set(nx * 1.05, ny * 1.05, nz * 1.05);
+  sprite.visible = nz > 0.06;
+  // Slightly outside sphere surface so it sits on top
+  sprite.position.set(nx * 1.06, ny * 1.06, nz * 1.06);
+  // Fade near limb
+  if (sprite.visible) {
+    sprite.material.opacity = Math.min(1, (nz - 0.06) / 0.12 + 0.6);
+  }
 }
 
-// Ambient + directional light for any non-shader materials
-scene.add(new THREE.AmbientLight(0xffffff, 0.5));
-
-// ── Roll arc SVG ticks ────────────────────────────────────────────────────────
-(function buildTicks() {
+// ── Roll arc SVG ──────────────────────────────────────────────────────────────
+(function buildRollArc() {
   const g = document.getElementById('arc-ticks');
-  const cx = 150, cy = 150, r = 140;
-  const angles = [-150,-120,-90,-60,-30, 0, 30, 60, 90, 120, 150, 180];
-  const longSet = new Set([0, 90, -90, 180]);
-  for (const a of angles) {
-    const rad = (a - 90) * Math.PI / 180; // 0° is top
-    const inner = longSet.has(a) ? r - 14 : r - 8;
+  const cx = 170, cy = 170, r = 158;
+  // Ticks at 0°, ±30°, ±60°, ±90°, ±120°, ±150°, 180° (from top)
+  const majors = new Set([0, 30, 60, 90, 120, 150, 180]);
+  for (let deg = -150; deg <= 180; deg += 10) {
+    const rad = (deg - 90) * Math.PI / 180; // 0° is at top (12-o'clock)
+    const inner = r - (majors.has(Math.abs(deg)) || deg === 180 ? 14 : 7);
     const x1 = cx + r     * Math.cos(rad);
     const y1 = cy + r     * Math.sin(rad);
     const x2 = cx + inner * Math.cos(rad);
     const y2 = cy + inner * Math.sin(rad);
-    const line = document.createElementNS('http://www.w3.org/2000/svg','line');
-    line.setAttribute('x1', x1); line.setAttribute('y1', y1);
-    line.setAttribute('x2', x2); line.setAttribute('y2', y2);
-    g.appendChild(line);
+    const el = document.createElementNS('http://www.w3.org/2000/svg','line');
+    el.setAttribute('x1', x1.toFixed(1)); el.setAttribute('y1', y1.toFixed(1));
+    el.setAttribute('x2', x2.toFixed(1)); el.setAttribute('y2', y2.toFixed(1));
+    el.setAttribute('stroke-width', majors.has(Math.abs(deg)) ? '2' : '1.5');
+    g.appendChild(el);
   }
 })();
 
-const rollPointer = document.getElementById('roll-pointer');
+const rollPtr = document.getElementById('roll-ptr');
 
-// ── Readout elements ──────────────────────────────────────────────────────────
+// ── Readout ───────────────────────────────────────────────────────────────────
 const vHdg = document.getElementById('v-hdg');
 const vPit = document.getElementById('v-pit');
 const vRol = document.getElementById('v-rol');
 const vSpd = document.getElementById('v-spd');
 const statusEl = document.getElementById('status');
 
-// ── State ─────────────────────────────────────────────────────────────────────
-let state = { connected: false, pitch: 0, heading: 0, roll: 0, speed: 0,
-  prograde:[0,0,1], retrograde:[0,0,-1],
-  normal:[0,1,0], antinormal:[0,-1,0],
-  radial:[1,0,0], antiradial:[-1,0,0] };
-
+// ── Apply state ───────────────────────────────────────────────────────────────
 function applyState(d) {
-  state = d;
   if (!d.connected) {
     statusEl.textContent = 'No vessel';
     vHdg.textContent = '---';
     vPit.textContent = '---';
     vRol.textContent = '---';
     vSpd.textContent = '---';
+    for (const sp of Object.values(markers)) sp.visible = false;
     return;
   }
   statusEl.textContent = '';
+
   vHdg.textContent = d.heading.toFixed(1) + '°';
   vPit.textContent = (d.pitch >= 0 ? '+' : '') + d.pitch.toFixed(1) + '°';
-  vRol.textContent = (d.roll >= 0 ? '+' : '') + d.roll.toFixed(1) + '°';
+  vRol.textContent = (d.roll  >= 0 ? '+' : '') + d.roll.toFixed(1)  + '°';
   vSpd.textContent = d.speed.toFixed(0);
 
-  // Sphere rotation: YXZ order, heading around Y, pitch around X, -roll around Z
-  const deg = Math.PI / 180;
-  ball.rotation.set(d.pitch * deg, d.heading * deg, -d.roll * deg, 'YXZ');
+  // Sphere rotation: YXZ — heading around Y, pitch around X, -roll around Z
+  const D = Math.PI / 180;
+  ball.rotation.set(d.pitch * D, d.heading * D, -d.roll * D, 'YXZ');
 
-  // Roll pointer: rotates opposite to roll so it stays fixed relative to horizon
-  rollPointer.setAttribute('transform', `rotate(${d.roll}, 150, 150)`);
+  // Roll pointer: rotates by roll so it stays pointed at zenith
+  rollPtr.setAttribute('transform', `rotate(${d.roll},170,170)`);
 
-  updateMarker(markers.prograde,   d.prograde);
-  updateMarker(markers.retrograde, d.retrograde);
-  updateMarker(markers.normal,     d.normal);
-  updateMarker(markers.antinormal, d.antinormal);
-  updateMarker(markers.radial,     d.radial);
-  updateMarker(markers.antiradial, d.antiradial);
+  // Direction markers (world-space vectors: x=east, y=up, z=north)
+  placeMarker(markers.prograde,   d.prograde);
+  placeMarker(markers.retrograde, d.retrograde);
+  placeMarker(markers.normal,     d.normal);
+  placeMarker(markers.antinormal, d.antinormal);
+  placeMarker(markers.radial,     d.radial);
+  placeMarker(markers.antiradial, d.antiradial);
+}
+
+// ── Demo mode (runs when no live data) ───────────────────────────────────────
+let demoHandle = null;
+let liveDataReceived = false;
+
+function startDemo() {
+  if (demoHandle) return;
+  let t = 0;
+  demoHandle = setInterval(() => {
+    t += 0.016;
+    const heading = (t * 12) % 360;                     // slow spin
+    const pitch   = Math.sin(t * 0.4) * 25;             // gentle pitch oscillation
+    const roll    = Math.sin(t * 0.3) * 15;             // gentle roll
+    const speed   = 220 + Math.sin(t * 0.2) * 30;
+
+    // Prograde = forward-ish direction in world space
+    const hp = heading * Math.PI / 180;
+    const pp = pitch   * Math.PI / 180;
+    const prograde   = [Math.sin(hp)*Math.cos(pp), Math.sin(pp), Math.cos(hp)*Math.cos(pp)];
+    const retrograde = [-prograde[0], -prograde[1], -prograde[2]];
+    const normal     = [Math.cos(hp), 0, -Math.sin(hp)];
+    const antinormal = [-normal[0], -normal[1], -normal[2]];
+    const radial     = [0, 1, 0];
+    const antiradial = [0, -1, 0];
+
+    applyState({ connected: true, heading, pitch, roll, speed,
+      prograde, retrograde, normal, antinormal, radial, antiradial });
+    statusEl.textContent = 'DEMO';
+    statusEl.style.color = '#f90';
+  }, 16);
+}
+
+function stopDemo() {
+  if (demoHandle) { clearInterval(demoHandle); demoHandle = null; }
+  statusEl.style.color = '';
 }
 
 // ── Render loop ───────────────────────────────────────────────────────────────
-function animate() {
+(function animate() {
   requestAnimationFrame(animate);
   renderer.render(scene, camera);
-}
-animate();
+})();
 
 // ── SSE ───────────────────────────────────────────────────────────────────────
 function connect() {
-  statusEl.textContent = 'Connecting...';
+  statusEl.textContent = 'Connecting…';
+  statusEl.style.color = '';
+  // Start demo after 1.5 s if no live data arrives
+  const demoTimer = setTimeout(() => { if (!liveDataReceived) startDemo(); }, 1500);
+
   const es = new EventSource('/data');
-  es.onmessage = (e) => {
-    try { applyState(JSON.parse(e.data)); } catch(_) {}
+  es.onmessage = e => {
+    try {
+      const d = JSON.parse(e.data);
+      if (d.connected) {
+        liveDataReceived = true;
+        clearTimeout(demoTimer);
+        stopDemo();
+      }
+      applyState(d);
+    } catch(_) {}
   };
   es.onerror = () => {
-    statusEl.textContent = 'Reconnecting...';
+    statusEl.textContent = 'Reconnecting…';
+    statusEl.style.color = '';
     es.close();
+    liveDataReceived = false;
     setTimeout(connect, 2000);
   };
 }
