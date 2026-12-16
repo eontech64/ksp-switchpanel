@@ -7,7 +7,6 @@ require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/atburke/krpc-go v0.1.0
 	github.com/sstallion/go-hid v0.15.0
-	github.com/ztrue/tracerr v0.3.0
 )
 
 require (
@@ -39,14 +38,17 @@ require (
 	github.com/srwiley/rasterx v0.0.0-20220730225603-2ab79fcdd4ef // indirect
 	github.com/stretchr/testify v1.11.1 // indirect
 	github.com/yuin/goldmark v1.7.8 // indirect
+	github.com/ztrue/tracerr v0.3.0 // indirect
 	golang.org/x/image v0.24.0 // indirect
 	golang.org/x/net v0.35.0 // indirect
 	golang.org/x/sys v0.30.0 // indirect
 	golang.org/x/text v0.22.0 // indirect
-	google.golang.org/protobuf v1.28.1 // indirect
+	google.golang.org/protobuf v1.36.12 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
 
 replace github.com/bjanders/fpanels => ../fpanels
 
 replace github.com/google/gousb => ../gousb
+
+replace github.com/atburke/krpc-go => ../krpc-go

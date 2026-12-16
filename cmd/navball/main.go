@@ -149,7 +149,6 @@ func connectAndStream(h *hub, tick *time.Ticker) {
 		Host:       kRPCHost,
 		RPCPort:    kRPCPort,
 		ClientName: "navball",
-		RPCOnly:    true,
 	}
 	client := krpcgo.NewKRPCClient(cfg)
 	if err := client.Connect(ctx); err != nil {

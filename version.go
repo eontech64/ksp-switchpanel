@@ -32,3 +32,4 @@ const appVersion = version.Version
 // 1.2.12 - Remap panels.toml (PANEL → lights, ALT → AG10); add AG bounds check + logging in CLI
 // 1.2.13 - Encoders start from vessel's real thrust limits; remove unused handleMultiSmartASS
 // 1.2.14 - Fix nil-pointer panic on thrust limits: krpc-go list results lack a client
+// 1.2.15 - Requires kRPC 0.8: krpc-go fork speaks protocol v2; MechJeb service from kRPC (AircraftAutopilot, Ready)

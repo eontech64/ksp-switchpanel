@@ -16,7 +16,7 @@ import (
 	"github.com/atburke/krpc-go/spacecenter"
 
 	"ksp-switchpanel/config"
-	"ksp-switchpanel/mechjeb"
+	"github.com/atburke/krpc-go/mechjeb"
 	"ksp-switchpanel/multipanel"
 	"ksp-switchpanel/radiopanel"
 	"ksp-switchpanel/switchpanel"
@@ -154,7 +154,6 @@ func main() {
 
 	kRPCCfg := krpcgo.KRPCClientConfig{
 		ClientName: "KSP-Panels",
-		RPCOnly:    true,
 	}
 
 	var swPanel *switchpanel.Panel
@@ -268,18 +267,18 @@ func main() {
 		}
 
 		mj := mechjeb.New(client)
-		var ap *mechjeb.AirplaneAutopilot
-		if ready, err := mj.APIReady(); err != nil {
+		var ap *mechjeb.AircraftAutopilot
+		if ready, err := mj.Ready(); err != nil {
 			log.Printf("MechJeb service not available (is KRPC.MechJeb installed?): %v", err)
 		} else if !ready {
-			log.Println("MechJeb service found but APIReady=false (MechJeb not loaded yet?)")
+			log.Println("MechJeb service found but Ready=false (MechJeb not loaded yet?)")
 		} else {
-			log.Println("MechJeb APIReady=true, getting AirplaneAutopilot...")
-			if a, err := mj.AirplaneAutopilot(); err != nil {
-				log.Printf("MechJeb AirplaneAutopilot unavailable: %v", err)
+			log.Println("MechJeb Ready=true, getting AircraftAutopilot...")
+			if a, err := mj.AircraftAutopilot(); err != nil {
+				log.Printf("MechJeb AircraftAutopilot unavailable: %v", err)
 			} else {
 				ap = a
-				log.Println("MechJeb AirplaneAutopilot ready.")
+				log.Println("MechJeb AircraftAutopilot ready.")
 			}
 		}
 
@@ -373,7 +372,7 @@ func runSession(
 	ctx context.Context,
 	vessel *spacecenter.Vessel,
 	control *spacecenter.Control,
-	ap *mechjeb.AirplaneAutopilot,
+	ap *mechjeb.AircraftAutopilot,
 	swPanel *switchpanel.Panel,
 	radioPanel *radiopanel.Panel,
 	multiPanel *multipanel.Panel,
@@ -678,7 +677,7 @@ func radioModeName(id radiopanel.SwitchID) string {
 //	Enc1Outer     — speed target ±10 kt
 //	Enc2Inner     — altitude target ±10 m
 //	Enc2Outer     — altitude target ±100 m
-func handleAutopilot(ev radiopanel.SwitchEvent, ap *mechjeb.AirplaneAutopilot) {
+func handleAutopilot(ev radiopanel.SwitchEvent, ap *mechjeb.AircraftAutopilot) {
 	if !ev.On {
 		return
 	}
@@ -719,7 +718,7 @@ func handleAutopilot(ev radiopanel.SwitchEvent, ap *mechjeb.AirplaneAutopilot) {
 	}
 }
 
-func adjustSpeed(ap *mechjeb.AirplaneAutopilot, delta float64) {
+func adjustSpeed(ap *mechjeb.AircraftAutopilot, delta float64) {
 	current, err := ap.SpeedTarget()
 	if err != nil {
 		return
@@ -732,7 +731,7 @@ func adjustSpeed(ap *mechjeb.AirplaneAutopilot, delta float64) {
 	log.Printf("Autopilot SpeedTarget: %.0f kt", next)
 }
 
-func adjustAltitude(ap *mechjeb.AirplaneAutopilot, delta float64) {
+func adjustAltitude(ap *mechjeb.AircraftAutopilot, delta float64) {
 	current, err := ap.AltitudeTarget()
 	if err != nil {
 		return
@@ -752,7 +751,7 @@ func adjustAltitude(ap *mechjeb.AirplaneAutopilot, delta float64) {
 // Encoder CW/CCW — nudge the target value for the current mode:
 //
 //	ALT: ±100 m   VS: ±1 m/s   IAS: ±1 m/s   HDG/CRS: ±1°
-func handleMultiSwitch(ev multipanel.SwitchEvent, rotMode *string, ap *mechjeb.AirplaneAutopilot, ctrl *spacecenter.Control) {
+func handleMultiSwitch(ev multipanel.SwitchEvent, rotMode *string, ap *mechjeb.AircraftAutopilot, ctrl *spacecenter.Control) {
 	if !ev.On {
 		return
 	}
@@ -822,7 +821,7 @@ func handleMultiSwitch(ev multipanel.SwitchEvent, rotMode *string, ap *mechjeb.A
 
 // adjustMultiTarget nudges the MechJeb target value for the given mode by delta steps.
 // Step sizes: ALT ±100 m, VS ±1 m/s, IAS ±1 m/s, HDG/CRS ±1°.
-func adjustMultiTarget(ap *mechjeb.AirplaneAutopilot, rotMode string, direction float64) {
+func adjustMultiTarget(ap *mechjeb.AircraftAutopilot, rotMode string, direction float64) {
 	switch rotMode {
 	case "ALT":
 		current, err := ap.AltitudeTarget()
@@ -876,7 +875,7 @@ func adjustMultiTarget(ap *mechjeb.AirplaneAutopilot, rotMode string, direction 
 
 // syncMultiLEDs lights the button LEDs that match active MechJeb hold modes.
 // Returns false if any kRPC call fails (vessel likely lost).
-func syncMultiLEDs(mp *multipanel.Panel, ap *mechjeb.AirplaneAutopilot) bool {
+func syncMultiLEDs(mp *multipanel.Panel, ap *mechjeb.AircraftAutopilot) bool {
 	var leds byte
 
 	masterOn, err := ap.Enabled()
@@ -926,7 +925,7 @@ func syncMultiLEDs(mp *multipanel.Panel, ap *mechjeb.AirplaneAutopilot) bool {
 // updateMultiDisplay writes the target (Row1) and actual (Row2) values for the
 // current rotary mode onto the multi panel segment display.
 // Returns false if any kRPC call fails (vessel likely lost).
-func updateMultiDisplay(mp *multipanel.Panel, vessel *spacecenter.Vessel, ap *mechjeb.AirplaneAutopilot, rotMode string) bool {
+func updateMultiDisplay(mp *multipanel.Panel, vessel *spacecenter.Vessel, ap *mechjeb.AircraftAutopilot, rotMode string) bool {
 	orbit, err := vessel.Orbit()
 	if err != nil {
 		return false
