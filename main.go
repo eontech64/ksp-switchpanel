@@ -479,6 +479,9 @@ func handleSwitch(ev switchpanel.SwitchEvent, switchCfg map[string]string, ctrl 
 	case action == "brakes":
 		log.Printf("%s -> Brakes: %v", name, on)
 		ctrl.SetBrakes(on)
+	case action == "lights":
+		log.Printf("%s -> Lights: %v", name, on)
+		ctrl.SetLights(on)
 	case action == "gear_down" && on:
 		log.Printf("%s -> Gear DOWN", name)
 		ctrl.SetGear(true)
@@ -494,7 +497,19 @@ func handleSwitch(ev switchpanel.SwitchEvent, switchCfg map[string]string, ctrl 
 			log.Printf("Invalid action_group in config for %s: %q", name, action)
 			return
 		}
-		ctrl.SetActionGroup(uint32(n), on)
+		if n < 1 || n > 10 {
+			log.Printf("%s -> ActionGroup %d: out of range (1-10), skipping", name, n)
+			return
+		}
+		// kRPC quirk: group 1-9 = AG1-AG9, group 0 = AG10.
+		idx := uint32(n)
+		if n == 10 {
+			idx = 0
+		}
+		log.Printf("%s -> ActionGroup %d (kRPC group %d): %v", name, n, idx, on)
+		if err := ctrl.SetActionGroup(idx, on); err != nil {
+			log.Printf("SetActionGroup(%d): %v", idx, err)
+		}
 	case strings.HasPrefix(action, "sas_mode:") && on:
 		sasModeLookup := map[string]spacecenter.SASMode{
 			"stability_assist": spacecenter.SASMode_StabilityAssist,

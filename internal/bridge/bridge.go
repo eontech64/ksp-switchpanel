@@ -438,6 +438,7 @@ func runSession(
 	const maxErrors = 3
 	gearState := &gearLEDState{}
 	atArmed := false // tracks AUTO THROTTLE switch: true=ARM, false=OFF
+	engineLimitPct, rcsLimitPct := readThrustLimits(vessel)
 
 	sendStatus := func(s BridgeStatus) {
 		select {
@@ -480,8 +481,12 @@ func runSession(
 			handleSwitch(ev, cfg.Switches, control)
 		case ev := <-radioCh:
 			handleRadioSwitch(ev, rot1Mode, rot2Mode)
-			if ap != nil {
-				handleAutopilot(ev, ap)
+			if atArmed {
+				if ap != nil {
+					handleAutopilot(ev, ap, atArmed, *multiRotMode)
+				}
+			} else {
+				handleSpaceEncoders(ev, vessel, &engineLimitPct, &rcsLimitPct)
 			}
 		case ev := <-multiCh:
 			// AutoThrottle position is tracked regardless of MechJeb availability.
@@ -500,7 +505,7 @@ func runSession(
 				tickOK = false
 			}
 			if multiPanel != nil && ap != nil {
-				ledOK := syncMultiLEDs(multiPanel, ap, smartass, atArmed)
+				ledOK := syncMultiLEDs(multiPanel, ap, smartass, atArmed, control)
 				var dispOK bool
 				if atArmed {
 					dispOK = updateMultiDisplay(multiPanel, vessel, ap, *multiRotMode)
@@ -541,6 +546,7 @@ func handleSwitch(ev switchpanel.SwitchEvent, switchCfg map[string]string, ctrl 
 	if !ok || action == "none" || action == "" {
 		return
 	}
+	log.Printf("Switch %s → action=%q on=%v", name, action, ev.On)
 	on := ev.On
 	switch {
 	case action == "rcs":
@@ -549,6 +555,8 @@ func handleSwitch(ev switchpanel.SwitchEvent, switchCfg map[string]string, ctrl 
 		ctrl.SetSAS(on)
 	case action == "brakes":
 		ctrl.SetBrakes(on)
+	case action == "lights":
+		ctrl.SetLights(on)
 	case action == "gear_down" && on:
 		ctrl.SetGear(true)
 	case action == "gear_up" && on:
@@ -560,11 +568,19 @@ func handleSwitch(ev switchpanel.SwitchEvent, switchCfg map[string]string, ctrl 
 		if err != nil {
 			return
 		}
-		// kRPC action groups are 0-indexed (0=AG1 … 9=AG10); config uses 1-10.
 		if n < 1 || n > 10 {
+			log.Printf("ActionGroup %d out of range (1-10), skipping", n)
 			return
 		}
-		ctrl.SetActionGroup(uint32(n-1), on)
+		// kRPC quirk: group 1-9 = AG1-AG9, group 0 = AG10.
+		idx := uint32(n)
+		if n == 10 {
+			idx = 0
+		}
+		log.Printf("%s -> ActionGroup %d (kRPC group %d): %v", name, n, idx, on)
+		if err := ctrl.SetActionGroup(idx, on); err != nil {
+			log.Printf("SetActionGroup(%d): %v", idx, err)
+		}
 	case strings.HasPrefix(action, "sas_mode:") && on:
 		sasModeLookup := map[string]spacecenter.SASMode{
 			"stability_assist": spacecenter.SASMode_StabilityAssist,
@@ -596,10 +612,11 @@ func handleRadioSwitch(ev radiopanel.SwitchEvent, rot1Mode, rot2Mode *string) {
 	}
 }
 
-func handleAutopilot(ev radiopanel.SwitchEvent, ap *mechjeb.AirplaneAutopilot) {
+func handleAutopilot(ev radiopanel.SwitchEvent, ap *mechjeb.AirplaneAutopilot, atArmed bool, rotMode string) {
 	if !ev.On {
 		return
 	}
+	altVSMode := atArmed && (rotMode == "ALT" || rotMode == "VS")
 	switch ev.Switch {
 	case radiopanel.SwAct1:
 		enabled, err := ap.SpeedHoldEnabled()
@@ -616,22 +633,155 @@ func handleAutopilot(ev radiopanel.SwitchEvent, ap *mechjeb.AirplaneAutopilot) {
 		ap.SetAltitudeHoldEnabled(!enabled)
 		log.Printf("Autopilot AltitudeHold: %v", !enabled)
 	case radiopanel.Enc1InnerCW:
-		adjustSpeed(ap, +1)
+		if altVSMode {
+			adjustAltitude(ap, +10)
+		} else {
+			adjustSpeed(ap, +1)
+		}
 	case radiopanel.Enc1InnerCCW:
-		adjustSpeed(ap, -1)
+		if altVSMode {
+			adjustAltitude(ap, -10)
+		} else {
+			adjustSpeed(ap, -1)
+		}
 	case radiopanel.Enc1OuterCW:
-		adjustSpeed(ap, +10)
+		if altVSMode {
+			adjustAltitude(ap, +100)
+		} else {
+			adjustSpeed(ap, +10)
+		}
 	case radiopanel.Enc1OuterCCW:
-		adjustSpeed(ap, -10)
+		if altVSMode {
+			adjustAltitude(ap, -100)
+		} else {
+			adjustSpeed(ap, -10)
+		}
 	case radiopanel.Enc2InnerCW:
-		adjustAltitude(ap, +10)
+		if altVSMode {
+			adjustVertSpeed(ap, +1)
+		} else {
+			adjustAltitude(ap, +10)
+		}
 	case radiopanel.Enc2InnerCCW:
-		adjustAltitude(ap, -10)
+		if altVSMode {
+			adjustVertSpeed(ap, -1)
+		} else {
+			adjustAltitude(ap, -10)
+		}
 	case radiopanel.Enc2OuterCW:
-		adjustAltitude(ap, +100)
+		if altVSMode {
+			adjustVertSpeed(ap, +10)
+		} else {
+			adjustAltitude(ap, +100)
+		}
 	case radiopanel.Enc2OuterCCW:
-		adjustAltitude(ap, -100)
+		if altVSMode {
+			adjustVertSpeed(ap, -10)
+		} else {
+			adjustAltitude(ap, -100)
+		}
 	}
+}
+
+func handleSpaceEncoders(ev radiopanel.SwitchEvent, vessel *spacecenter.Vessel, enginePct, rcsPct *float64) {
+	if !ev.On {
+		return
+	}
+	switch ev.Switch {
+	case radiopanel.Enc1InnerCW:
+		*enginePct = clampPct(*enginePct + 1)
+		setEngineThrustLimit(vessel, *enginePct)
+	case radiopanel.Enc1InnerCCW:
+		*enginePct = clampPct(*enginePct - 1)
+		setEngineThrustLimit(vessel, *enginePct)
+	case radiopanel.Enc1OuterCW:
+		*enginePct = clampPct(*enginePct + 10)
+		setEngineThrustLimit(vessel, *enginePct)
+	case radiopanel.Enc1OuterCCW:
+		*enginePct = clampPct(*enginePct - 10)
+		setEngineThrustLimit(vessel, *enginePct)
+	case radiopanel.Enc2InnerCW:
+		*rcsPct = clampPct(*rcsPct + 1)
+		setRCSThrustLimit(vessel, *rcsPct)
+	case radiopanel.Enc2InnerCCW:
+		*rcsPct = clampPct(*rcsPct - 1)
+		setRCSThrustLimit(vessel, *rcsPct)
+	case radiopanel.Enc2OuterCW:
+		*rcsPct = clampPct(*rcsPct + 10)
+		setRCSThrustLimit(vessel, *rcsPct)
+	case radiopanel.Enc2OuterCCW:
+		*rcsPct = clampPct(*rcsPct - 10)
+		setRCSThrustLimit(vessel, *rcsPct)
+	}
+}
+
+func clampPct(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 100 {
+		return 100
+	}
+	return v
+}
+
+// readThrustLimits returns the current engine and RCS thrust limits (0-100%),
+// sampled from the first part of each kind; 100 when none or on error.
+// ponytail: assumes all parts share one limit, same as the setters below.
+func readThrustLimits(vessel *spacecenter.Vessel) (enginePct, rcsPct float64) {
+	enginePct, rcsPct = 100, 100
+	parts, err := vessel.Parts()
+	if err != nil {
+		return
+	}
+	if engines, err := parts.Engines(); err == nil && len(engines) > 0 {
+		engines[0].Client = parts.Client // krpc-go: list results come back without a client
+		if l, err := engines[0].ThrustLimit(); err == nil {
+			enginePct = float64(l) * 100
+		}
+	}
+	if rcs, err := parts.RCS(); err == nil && len(rcs) > 0 {
+		rcs[0].Client = parts.Client
+		if l, err := rcs[0].ThrustLimit(); err == nil {
+			rcsPct = float64(l) * 100
+		}
+	}
+	log.Printf("Thrust limits at start: engine %.0f%%, RCS %.0f%%", enginePct, rcsPct)
+	return
+}
+
+func setEngineThrustLimit(vessel *spacecenter.Vessel, pct float64) {
+	parts, err := vessel.Parts()
+	if err != nil {
+		return
+	}
+	engines, err := parts.Engines()
+	if err != nil {
+		return
+	}
+	limit := float32(pct / 100.0)
+	for _, e := range engines {
+		e.Client = parts.Client
+		e.SetThrustLimit(limit)
+	}
+	log.Printf("Engine thrust limit: %.0f%%", pct)
+}
+
+func setRCSThrustLimit(vessel *spacecenter.Vessel, pct float64) {
+	parts, err := vessel.Parts()
+	if err != nil {
+		return
+	}
+	rcsParts, err := parts.RCS()
+	if err != nil {
+		return
+	}
+	limit := float32(pct / 100.0)
+	for _, r := range rcsParts {
+		r.Client = parts.Client
+		r.SetThrustLimit(limit)
+	}
+	log.Printf("RCS thrust limit: %.0f%%", pct)
 }
 
 func adjustSpeed(ap *mechjeb.AirplaneAutopilot, delta float64) {
@@ -645,6 +795,15 @@ func adjustSpeed(ap *mechjeb.AirplaneAutopilot, delta float64) {
 	}
 	ap.SetSpeedTarget(next)
 	log.Printf("Autopilot SpeedTarget: %.0f kt", next)
+}
+
+func adjustVertSpeed(ap *mechjeb.AirplaneAutopilot, delta float64) {
+	current, err := ap.VertSpeedTarget()
+	if err != nil {
+		return
+	}
+	ap.SetVertSpeedTarget(current + delta)
+	log.Printf("Autopilot VertSpeedTarget: %.0f m/s", current+delta)
 }
 
 func adjustAltitude(ap *mechjeb.AirplaneAutopilot, delta float64) {
@@ -808,7 +967,7 @@ func handleMultiSwitch(ev multipanel.SwitchEvent, rotMode *string, ap *mechjeb.A
 		return
 	}
 	if !atArmed {
-		handleMultiSmartASS(ev, smartass, ctrl, sc)
+		handleMultiSASMode(ev, ctrl, sc)
 		return
 	}
 	switch ev.Switch {
@@ -952,36 +1111,42 @@ func adjustMultiTarget(ap *mechjeb.AirplaneAutopilot, rotMode string, direction 
 }
 
 // syncMultiLEDs lights the button LEDs that match active MechJeb hold modes (AT=ARM)
-// or the active SmartASS mode (AT=OFF).
+// or the active KSP SAS mode (AT=OFF).
 // Returns false if any kRPC call fails.
-func syncMultiLEDs(mp *multipanel.Panel, ap *mechjeb.AirplaneAutopilot, smartass *mechjeb.SmartASS, atArmed bool) bool {
+func syncMultiLEDs(mp *multipanel.Panel, ap *mechjeb.AirplaneAutopilot, smartass *mechjeb.SmartASS, atArmed bool, ctrl *spacecenter.Control) bool {
 	if !atArmed {
-		if smartass == nil {
+		if ctrl == nil {
 			mp.SetLEDs(0)
 			return true
 		}
-		mode, err := smartass.AutopilotMode()
+		sas, err := ctrl.SAS()
 		if err != nil {
 			return false
 		}
 		var leds byte
-		switch mode {
-		case mechjeb.SmartASSAutopilotMode_Node:
-			leds = multipanel.LEDAP
-		case mechjeb.SmartASSAutopilotMode_Prograde:
-			leds = multipanel.LEDHDG
-		case mechjeb.SmartASSAutopilotMode_Retrograde:
-			leds = multipanel.LEDNAV
-		case mechjeb.SmartASSAutopilotMode_NormalPlus:
-			leds = multipanel.LEDIAS
-		case mechjeb.SmartASSAutopilotMode_NormalMinus:
-			leds = multipanel.LEDALT
-		case mechjeb.SmartASSAutopilotMode_RadialPlus:
-			leds = multipanel.LEDVS
-		case mechjeb.SmartASSAutopilotMode_TargetPlus:
-			leds = multipanel.LEDAPR
-		case mechjeb.SmartASSAutopilotMode_TargetMinus:
-			leds = multipanel.LEDREV
+		if sas {
+			mode, err := ctrl.SASMode()
+			if err != nil {
+				return false
+			}
+			switch mode {
+			case spacecenter.SASMode_Maneuver:
+				leds = multipanel.LEDAP
+			case spacecenter.SASMode_Prograde:
+				leds = multipanel.LEDHDG
+			case spacecenter.SASMode_Retrograde:
+				leds = multipanel.LEDNAV
+			case spacecenter.SASMode_StabilityAssist:
+				leds = multipanel.LEDIAS
+			case spacecenter.SASMode_Normal:
+				leds = multipanel.LEDALT
+			case spacecenter.SASMode_AntiNormal:
+				leds = multipanel.LEDVS
+			case spacecenter.SASMode_Target:
+				leds = multipanel.LEDAPR
+			case spacecenter.SASMode_AntiTarget:
+				leds = multipanel.LEDREV
+			}
 		}
 		mp.SetLEDs(leds)
 		return true
@@ -1017,91 +1182,47 @@ func syncMultiLEDs(mp *multipanel.Panel, ap *mechjeb.AirplaneAutopilot, smartass
 	return true
 }
 
-// handleMultiSmartASS maps multi panel buttons to SmartASS SAS modes (AT=OFF).
-// Pressing the active mode again turns SmartASS off.
-// SAS is enabled when a mode is activated and disabled when SmartASS is turned off.
-func handleMultiSmartASS(ev multipanel.SwitchEvent, smartass *mechjeb.SmartASS, ctrl *spacecenter.Control, sc *spacecenter.SpaceCenter) {
-	if smartass == nil {
+// handleMultiSASMode maps multi panel buttons to native KSP SAS modes (AT=OFF).
+// Pressing the active mode again turns SAS off.
+func handleMultiSASMode(ev multipanel.SwitchEvent, ctrl *spacecenter.Control, sc *spacecenter.SpaceCenter) {
+	if ctrl == nil {
 		return
 	}
-	var mode mechjeb.SmartASSAutopilotMode
-	var iface mechjeb.SmartASSInterfaceMode
+	var mode spacecenter.SASMode
 	switch ev.Switch {
-	case multipanel.BtnAP:
-		mode = mechjeb.SmartASSAutopilotMode_Node
-		iface = mechjeb.SmartASSInterfaceMode_Orbital
 	case multipanel.BtnHDG:
-		// Follow current interface mode: Target prograde when in Target, else orbital.
-		if cur, err := smartass.InterfaceMode(); err == nil && cur == mechjeb.SmartASSInterfaceMode_Target {
-			mode = mechjeb.SmartASSAutopilotMode_TargetPlus
-			iface = mechjeb.SmartASSInterfaceMode_Target
-		} else {
-			mode = mechjeb.SmartASSAutopilotMode_Prograde
-			iface = mechjeb.SmartASSInterfaceMode_Orbital
-		}
+		mode = spacecenter.SASMode_Prograde
 	case multipanel.BtnNAV:
-		if cur, err := smartass.InterfaceMode(); err == nil && cur == mechjeb.SmartASSInterfaceMode_Target {
-			mode = mechjeb.SmartASSAutopilotMode_TargetMinus
-			iface = mechjeb.SmartASSInterfaceMode_Target
-		} else {
-			mode = mechjeb.SmartASSAutopilotMode_Retrograde
-			iface = mechjeb.SmartASSInterfaceMode_Orbital
-		}
+		mode = spacecenter.SASMode_Retrograde
 	case multipanel.BtnIAS:
-		mode = mechjeb.SmartASSAutopilotMode_NormalPlus
-		iface = mechjeb.SmartASSInterfaceMode_Orbital
+		mode = spacecenter.SASMode_StabilityAssist
+	case multipanel.BtnAP:
+		mode = spacecenter.SASMode_Maneuver
 	case multipanel.BtnALT:
-		mode = mechjeb.SmartASSAutopilotMode_NormalMinus
-		iface = mechjeb.SmartASSInterfaceMode_Orbital
+		mode = spacecenter.SASMode_Normal
 	case multipanel.BtnVS:
-		mode = mechjeb.SmartASSAutopilotMode_RadialPlus
-		iface = mechjeb.SmartASSInterfaceMode_Orbital
+		mode = spacecenter.SASMode_AntiNormal
 	case multipanel.BtnAPR:
-		mode = mechjeb.SmartASSAutopilotMode_TargetPlus
-		iface = mechjeb.SmartASSInterfaceMode_Target
+		mode = spacecenter.SASMode_Target
 	case multipanel.BtnREV:
-		mode = mechjeb.SmartASSAutopilotMode_TargetMinus
-		iface = mechjeb.SmartASSInterfaceMode_Target
+		mode = spacecenter.SASMode_AntiTarget
 	default:
 		return
 	}
-	// For Target modes, verify a target is actually selected.
-	if iface == mechjeb.SmartASSInterfaceMode_Target && sc != nil {
-		hasTarget := false
-		if v, err := sc.TargetVessel(); err == nil && v != nil {
-			hasTarget = true
-		}
-		if !hasTarget {
-			if b, err := sc.TargetBody(); err == nil && b != nil {
-				hasTarget = true
-			}
-		}
-		if !hasTarget {
-			log.Printf("SmartASS: no target selected — APR/REV require a target")
+	// Toggle: if SAS already on with same mode, turn it off.
+	if cur, err := ctrl.SASMode(); err == nil && cur == mode {
+		if sas, err := ctrl.SAS(); err == nil && sas {
+			ctrl.SetSAS(false)
+			log.Printf("SAS: Off")
 			return
 		}
 	}
-	// Toggle: pressing the active mode again turns SmartASS off.
-	if cur, err := smartass.AutopilotMode(); err == nil && cur == mode {
-		smartass.SetForceRoll(false)
-		smartass.SetAutopilotMode(mechjeb.SmartASSAutopilotMode_Off)
-		smartass.Update(false)
-		if ctrl != nil {
-			ctrl.SetSAS(false)
-		}
-		log.Printf("SmartASS: Off")
+	ctrl.SetSAS(true)
+	if err := ctrl.SetSASMode(mode); err != nil {
+		log.Printf("SetSASMode(%v): %v", mode, err)
 		return
 	}
-	smartass.SetInterfaceMode(iface)
-	smartass.SetAutopilotMode(mode)
-	// Lock roll to 0° so the vessel doesn't spin on its own axis.
-	smartass.SetForceRoll(true)
-	smartass.SetSurfaceRoll(0)
-	if ctrl != nil {
-		ctrl.SetSAS(true)
-	}
-	smartass.Update(false)
-	log.Printf("SmartASS: %v (iface=%v)", mode, iface)
+	log.Printf("SAS mode: %v", mode)
 }
 
 // updateMultiDisplay writes target (Row1) and actual (Row2) for the current rotary mode.

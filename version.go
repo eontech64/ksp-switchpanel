@@ -28,3 +28,7 @@ const appVersion = version.Version
 // 1.2.8 - SmartASS: ForceRoll=true + SurfaceRoll=0 to stop vessel spinning on its own axis
 // 1.2.9 - SmartASS: guard APR/REV — log and skip if no target selected; log iface on activate
 // 1.2.10 - SmartASS HDG/NAV follow current interface: Target pro/retrograde when in Target mode
+// 1.2.11 - Fix action group indexing (kRPC group 1-9 = AG1-AG9, group 0 = AG10); add "lights" action
+// 1.2.12 - Remap panels.toml (PANEL → lights, ALT → AG10); add AG bounds check + logging in CLI
+// 1.2.13 - Encoders start from vessel's real thrust limits; remove unused handleMultiSmartASS
+// 1.2.14 - Fix nil-pointer panic on thrust limits: krpc-go list results lack a client
